@@ -93,8 +93,13 @@ last = lambda tm, m, op, ln, ss: (f"{tm} {'won' if m > 0 else 'lost'} by {abs(in
 reason = lambda tm, m, op, ln, ss: (f"{tm} {'won' if m > 0 else 'lost'} by {abs(int(m))} vs {op} as "
                                     f"{'fav' if ln > 0 else 'dog'} {abs(ln):g}, "
                                     + (f"beat spread by {ss:g}" if ss > 0 else (f"missed spread by {-ss:g}" if ss < 0 else "push")))
-# 2020-25 walk-forward: bets with under 25 similar games went 64-26 (+161 u); 25+ was about break-even
-RARITY = lambda n: "RARE (<25)" if n < 25 else ("uncommon (25-100)" if n < 100 else "common (100+)")
+# Rarity cutoffs scale with the size of the training library: 25 and 100 similar games per 10,000 past
+# team-games (a bigger library finds more similar games for the same situation, so a fixed cutoff drifts).
+# 2020-25 walk-forward: RARE bets went 75-32 (+177 u); the rest about break-even (+26 u on 215 bets).
+REF_LIB = 10_000
+RARE_CUT, COMMON_CUT = 25 * len(tr) / REF_LIB, 100 * len(tr) / REF_LIB
+RARITY = lambda n: (f"RARE (<{RARE_CUT:.0f})" if n < RARE_CUT else
+                    (f"uncommon ({RARE_CUT:.0f}-{COMMON_CUT:.0f})" if n < COMMON_CUT else f"common ({COMMON_CUT:.0f}+)"))
 
 
 # P(cover) -> projected margin past the spread: NFL results scatter ~13.2 pts around the spread
@@ -131,7 +136,7 @@ for r in b.itertuples():
         main_json.append({"bet": pick, "matchup": slip[-1]["matchup"], "kickoff": f"{r.gameday} {r.gametime}",
                           "price": int(r.price_bet), "units": round(float(r.stake), 2), "p_cover": round(float(r.P), 4),
                           "break_even": round(float(r.be), 4), "similar": round(float(r.similar), 1),
-                          "situation": RARITY(r.similar), "reason_team": slip[-1]["reason: bet team last game"],
+                          "situation": RARITY(r.similar), "rare_cut": round(RARE_CUT, 1), "reason_team": slip[-1]["reason: bet team last game"],
                           "reason_opp": slip[-1]["reason: opponent last game"], "result": res_j, "pnl": round(pnl_j, 2),
                           "proj_margin": proj(r.P), "ats_margin": ats(r.margin, r.line_bet)})
     rows.append({"matchup": f"{r.opp} @ {r.team}" if r.home else f"{r.team} @ {r.opp}",
@@ -144,7 +149,7 @@ for r in b.itertuples():
                  "result": status})
 print("BET SLIP")
 print(pd.DataFrame(slip).to_string(index=False) if slip else "  no bets this week")
-print("  (similar games = past team-games like this one; 2020-25 at 1+ units: RARE bets went 64-26, +161 u; the rest ~break-even)")
+print(f"  (similar games = past team-games like this one; RARE = under {RARE_CUT:.0f} (25 per 10,000 in the library); 2020-25: RARE bets went 75-32, +177 u; the rest ~break-even)")
 
 print()
 pd.set_option("display.width", 260)
@@ -229,4 +234,5 @@ if a.json:
     with open(a.json, "w", encoding="utf-8") as fh:
         json.dump({"season": a.season, "week": a.week, "train": f"{TRAIN[0]}-{TRAIN[-1]}",
                    "widths": f"spread {a.c_spread:g} sd, spreadscore {a.c_ss:g} sd", "min_stake": a.min_stake,
+                   "rare_cut": round(RARE_CUT, 1), "library": len(tr),
                    "main": main_json, "shadow": None if a.no_shadow else shadow_json}, fh, indent=1)

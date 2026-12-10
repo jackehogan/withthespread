@@ -141,6 +141,12 @@ def skill_pnl(b):
     return b["units"] * (p_ * _pay(b) - (1 - p_))
 
 
+def luck_var(b):
+    """variance of one bet's result if the model's P is right"""
+    p_ = b["p_cover"]
+    return b["units"] ** 2 * p_ * (1 - p_) * (1 + _pay(b)) ** 2
+
+
 def wavg(bets, key):
     w = [(b["units"], b[key]) for b in bets if b.get(key) is not None]
     tot = sum(u for u, _ in w)
@@ -159,6 +165,8 @@ def record(bets):
             "win": 100 * w_ / (w_ + l_) if w_ + l_ else float("nan"),  # pushes excluded
             "exp": sum(exp_pnl(b) for b in bets),
             "exp_roi": 100 * sum(exp_pnl(b) for b in bets) / staked if staked else float("nan"),
+            "luck": pnl - sum(exp_pnl(b) for b in bets),
+            "luck_sd": sum(luck_var(b) for b in bets) ** 0.5,
             "skill": sum(skill_pnl(b) for b in bets),
             "skill_roi": 100 * sum(skill_pnl(b) for b in bets) / staked if staked else float("nan"),
             "proj": wavg(bets, "proj_margin"), "actual": wavg(bets, "ats_margin")}
@@ -206,7 +214,7 @@ MAIN_COLS = [("Bet on", lambda b: f"<b>{escape(b['bet'])}</b>", "left"), ("Game"
              ("Break-even", lambda b: pct(b["break_even"]), "right"),
              ("Projected vs spread", lambda b: f"{b['proj_margin']:+.1f}", "right"),
              ("Similar games", lambda b: f"{b['similar']:.0f}", "right"),
-             ("Situation", "situation", "left"), ("Bet team last game", "reason_team", "left"),
+             ("Situation", lambda b: escape(b["situation"]), "left"), ("Bet team last game", "reason_team", "left"),
              ("Opponent last game", "reason_opp", "left")]
 SHADOW_COLS = [("Bet on", lambda b: f"<b>{escape(b['bet'])}</b>", "left"), ("Game", "matchup", "left"),
                ("Price", lambda b: f"{b['price']:+d}", "right"), ("Units", lambda b: f"{b['units']:.1f}", "right"),
@@ -239,7 +247,8 @@ else:
                  "1 unit per point of cover probability above break-even, cap 8, bets of 0.6+ units.</p>")
     parts.append(table(main_now, MAIN_COLS))
     parts.append("<p style='color:#555;font-size:12px'>Similar games = past team-games that looked like this one. "
-                 "2020-25: bets with under 25 similar games (RARE) went 64-26 for +161 units; the rest were about break-even.</p>")
+                 f"RARE = under {this.get('rare_cut', 25):.0f} similar games (25 per 10,000 past team-games; the cutoff grows with the history). "
+                 "2020-25: RARE bets went 75-32 for +177 units; the rest were about break-even.</p>")
     parts.append("<h4 style='margin-bottom:4px'>Shadow model (not bet): last game re-measured against the model's own view of it (x1)</h4>")
     parts.append(table(shadow_now, SHADOW_COLS))
 
@@ -258,13 +267,22 @@ for w, v in sorted(weeks.items()):
 if rows:
     tm = record([b for v in weeks.values() for b in v["main"]])
     ts = record([b for v in weeks.values() for b in (v["shadow"] or [])])
-    cum = 0.0
+    cum, cl, cv = 0.0, 0.0, 0.0
     for r in rows:
-        cum += r["m"]["pnl"]
-        r["cum"] = cum
+        cum += r["m"]["pnl"]; cl += r["m"]["luck"]; cv += r["m"]["luck_sd"] ** 2
+        r["cum"], r["cum_luck"], r["cum_sd"] = cum, cl, cv ** 0.5
     parts.append(f"<h3 style='margin-bottom:4px'>Season to date: {tm['rec']}, {tm['pnl']:+.1f} units, "
                  f"win {fmt_pct(tm['win'])}, ROI {fmt_pct(tm['roi'])} &nbsp;|&nbsp; expected ROI {fmt_pct(tm['exp_roi'])}, "
                  f"skill ROI {fmt_pct(tm['skill_roi'])}</h3>")
+    z = tm["luck"] / tm["luck_sd"] if tm["luck_sd"] else float("nan")
+    parts.append(f"<p style='margin:4px 0;font-size:15px'><b>Expected vs luck:</b> the model expected {tm['exp']:+.1f} units "
+                 f"({fmt_pct(tm['exp_roi'])} of {tm['staked']:.0f} staked); actual {tm['pnl']:+.1f}. "
+                 f"Luck = {tm['luck']:+.1f} units = <b>{z:+.1f} sd</b>"
+                 + (" (within normal swings)" if abs(z) < 2 else " (outside normal swings: worth a look)") + ".<br>"
+                 "<span style='color:#555;font-size:13px'>Expected ROI is how strong the bets were; luck is how they landed. "
+                 "Walk-forward expected ROI by season: 2019 15.1%, 2020 10.8%, 2021 15.0%, 2022 11.8%, 2023 12.3%, "
+                 "2024 8.6%, 2025 9.6%. A falling expected ROI means fewer strong spots (the market adapting); "
+                 "luck beyond &plusmn;2 sd happens about 1 season in 20.</span></p>")
     parts.append(f"<p style='margin-top:0;color:#555'>Bets were projected to beat the spread by {tm['proj']:+.1f} pts on average; "
                  f"they actually came in at {tm['actual']:+.1f} pts (stake-weighted).<br>"
                  "All season numbers are pooled (total / total staked). <b>Expected</b> = what the model claimed at bet time. "
@@ -281,6 +299,10 @@ if rows:
                               ("Profit", lambda r: B(f"{r['m']['pnl']:+.1f}", r), "right"),
                               ("ROI", lambda r: B(fmt_pct(r["m"]["roi"]) if r["m"]["staked"] else "&ndash;", r), "right"),
                               ("Expected ROI", lambda r: B(fmt_pct(r["m"]["exp_roi"]), r), "right"),
+                              ("Expected units", lambda r: B(f"{r['m']['exp']:+.1f}", r), "right"),
+                              ("Luck units", lambda r: B(f"{r['m']['luck']:+.1f}", r), "right"),
+                              ("Running luck (sd)", lambda r: B(f"{r['m']['luck'] / r['m']['luck_sd']:+.1f}", r) if r.get("total")
+                               else (f"{r['cum_luck'] / r['cum_sd']:+.1f}" if r["cum_sd"] else "&ndash;"), "right"),
                               ("Skill ROI", lambda r: B(fmt_pct(r["m"]["skill_roi"]), r), "right"),
                               ("Projected", lambda r: B(f"{r['m']['proj']:+.1f}", r), "right"),
                               ("Actual vs spread", lambda r: B(f"{r['m']['actual']:+.1f}", r), "right"),
